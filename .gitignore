@@ -1,0 +1,11 @@
+@"
+/.venv
+/logs
+/Workflow.md
+
+data/gmail.mbox
+data/*.mbox
+
+__pycache__/
+*.py[cod]
+"@ | Set-Content .gitignore
