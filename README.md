@@ -1,4 +1,4 @@
-# Gmail Email Warehouse — ETL Pipeline
+# Gmail Data Warehouse — ETL Pipeline
 
 An end-to-end data engineering pipeline that ingests a raw Gmail export
 (4,887 emails), cleans and classifies it, and loads it into a layered
