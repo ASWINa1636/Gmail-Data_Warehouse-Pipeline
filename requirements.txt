@@ -2,6 +2,17 @@ pandas
 openpyxl
 sqlalchemy
 psycopg2-binary
+psycopg[binary]
+pgvector
 prefect
 python-dateutil
+python-dotenv
 beautifulsoup4
+sentence-transformers
+fastapi
+uvicorn
+httpx
+pydantic
+pytest
+# Optional cloud LLM provider (only needed if LLM_PROVIDER=anthropic):
+# anthropic

@@ -1,11 +1,15 @@
-@"
 /.venv
 /logs
 /Workflow.md
 
+.env
 data/gmail.mbox
 data/*.mbox
+data/*.xlsx
 
 __pycache__/
 *.py[cod]
-"@ | Set-Content .gitignore
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+desktop.ini

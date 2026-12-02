@@ -5,6 +5,9 @@ hardcoded — kept simple here since this runs against a local
 Postgres instance for the project.
 """
 import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 DB_CONFIG = {
     "host": os.getenv("PG_HOST", "localhost"),
