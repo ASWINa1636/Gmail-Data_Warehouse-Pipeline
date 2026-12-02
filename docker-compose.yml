@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: email_warehouse_pgvector
+    environment:
+      POSTGRES_DB: ${PG_DB:-email_warehouse}
+      POSTGRES_USER: ${PG_USER:-etl_user}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-etl_pass}
+    ports:
+      - "${PG_PORT:-5433}:5432"
+    volumes:
+      - pgvector_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-etl_user} -d ${PG_DB:-email_warehouse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgvector_data:
