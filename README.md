@@ -1,18 +1,12 @@
-# Email Data Warehouse — ETL Pipeline
+# Ask My Inbox — Email Data Warehouse & RAG Pipeline
 
-An end-to-end data engineering pipeline that ingests a raw email export
-(4,887 emails from a college student inbox), cleans and classifies it,
-and loads it into a layered PostgreSQL warehouse ready for BI.
+An end-to-end data engineering and local-first RAG system that ingests a raw Gmail export, cleans and classifies emails into a layered PostgreSQL warehouse (`raw -> staging -> marts`), embeds non-empty emails into `pgvector` (`rag.email_chunks`), and serves a FastAPI + React chat UI (**Ask My Inbox**) backed by a local Ollama LLM.
 
-Built to demonstrate real pipeline engineering — not just a notebook —
-on genuinely messy, real-world data: inconsistent date formats,
-HTML/zero-width-space noise, missing fields, mixed timezones.
-
-> **Note on data privacy**: this repo ships with pipeline code only.
-> The source inbox export (`data/*.xlsx`) is excluded via `.gitignore`
-> and is never committed — it contains personal/institutional email
-> data that shouldn't be public. To run this yourself, drop your own
-> export at `data/gmail_emails.xlsx`.
+> **Privacy & security**:
+> - Source exports (`data/*.xlsx`, `data/*.mbox`), `.env`, and vector/database dumps are excluded via `.gitignore` and never committed.
+> - Default LLM inference uses **local Ollama** (`LLM_PROVIDER=ollama`) so no email text leaves your machine.
+> - **Cloud LLM warning**: setting `LLM_PROVIDER=anthropic` sends retrieved email snippets to Anthropic's cloud API. Keep it off unless you explicitly opt in.
+> - Email content is treated as untrusted data: prompts isolate email text inside `<email_data>` tags and the React UI renders plain text only (`dangerouslySetInnerHTML` is never used).
 
 ---
 
@@ -22,58 +16,102 @@ HTML/zero-width-space noise, missing fields, mixed timezones.
 Email export (.xlsx)
         │
         ▼
-   [EXTRACT]  src/extract/extract_emails.py
-        │       pandas read, zero business logic
+   [EXTRACT]   src/extract/extract_emails.py
+        │        pandas read, zero business logic
         ▼
-   raw.emails  (Postgres landing zone, near-verbatim)
+   raw.emails  (PostgreSQL landing zone, near-verbatim)
         │
         ▼
   [TRANSFORM]  src/transform/clean.py
-        │       - parse inconsistent date/timezone formats
-        │       - split sender into name / email / domain
-        │       - strip HTML & zero-width-space noise from bodies
-        │       - normalize labels into arrays + boolean flags
-        │       - rule-based categorization (placement / academic_ops /
-        │         learning / promotional / personal / other)
-        │       - dedupe on a stable synthetic email_id
+        │        - parse dates/timezones, split sender name/email/domain
+        │        - strip zero-width-space noise from bodies
+        │        - normalize labels & apply rule-based category tags
+        │        - dedupe on stable synthetic email_id
         ▼
    staging.stg_emails  (cleaned, typed, one row per email)
         │
-        ▼
-   [BUILD MARTS]  sql/02_build_marts.sql
-        │       star schema: dim_sender, dim_date, fct_emails
-        ▼
-   marts.*  (BI-ready star schema)
+        ├──────────────────────────────┐
+        ▼                              ▼
+   [BUILD MARTS]                  [CHUNK + EMBED]  src/rag/chunk_embed.py
+   sql/02_build_marts.sql              │            ~800 char chunks, 100 overlap
+        │                              │            all-MiniLM-L6-v2 (384-dim, normalized)
+        ▼                              ▼
+   marts.* (star schema)          rag.email_chunks  (pgvector HNSW cosine index)
+                                       │
+                                       ▼
+                                  [RETRIEVE + ANSWER]  src/rag/retrieve.py, answer.py, llm.py
+                                       │                metadata filters + cosine top-k -> Ollama/Anthropic
+                                       ▼
+                                  [API + CHAT UI]  src/api/main.py (FastAPI) -> frontend/ (React)
 ```
 
-Orchestrated end-to-end as a **Prefect flow** (`flow.py`) with
-task-level retries, logging, and a validation gate that fails the run
-if staging or fact tables come out empty.
+Orchestrated end-to-end as a **Prefect flow** (`flow.py`) with task-level retries, incremental embedding (`embed_new_emails`), and a validation gate that checks staging, marts, and RAG chunk integrity.
 
-## Why a layered warehouse instead of one big table
+---
 
-- **raw** — exact landing zone. If a downstream bug is found, you can
-  always rebuild staging/marts from here without re-extracting.
-- **staging** — one clean, deduplicated, typed row per email. This is
-  where all the data engineering work lives (parsing, cleaning,
-  classification).
-- **marts** — a small star schema (`dim_sender`, `dim_date`,
-  `fct_emails`) that a BI tool (Power BI / Streamlit) queries directly
-  without needing to know about any cleaning logic.
+## Setup & Running (Under 10 Steps)
 
-## Classification approach
+### 1. Start PostgreSQL with `pgvector`
+If your local PostgreSQL does not have the `pgvector` extension installed, start the included Docker service (default port `5433` to avoid colliding with a local Postgres on `5432`):
+```bash
+docker compose up -d
+```
+*(If using your own local PostgreSQL with `pgvector` on port `5432`, create user `etl_user` with password `etl_pass` and database `email_warehouse`.)*
 
-Emails are tagged into `category` / `subcategory` using a rule engine
-based on sender domain, subject keywords, and labels — e.g.
-`haveloc.com` + "New Job" in subject → `placement / job_alert`;
-`nptel.iitm.ac.in` → `learning / course_platform`; a `Promotions`
-label → `promotional / marketing`. This mirrors how a real rules-based
-classification stage works before a team ever reaches for an ML
-model — cheap, explainable, and easy to extend.
+### 2. Configure environment variables
+Copy `.env.example` to `.env` and adjust `PG_PORT` if using Docker (`5433`) or local Postgres (`5432`):
+```bash
+cp .env.example .env
+```
 
-## Sample output
+### 3. Install Python dependencies
+```bash
+pip install -r requirements.txt
+```
 
-Category breakdown after running the pipeline (4,886 rows post-dedup):
+### 4. Add your email export
+Place your export at `data/gmail_emails.xlsx` with columns:
+`Date, From, To, CC, BCC, Subject, Labels, Attachments, Body, Message ID`
+
+### 5. Run the Prefect pipeline (ETL + incremental embeddings)
+```bash
+python flow.py
+```
+To rebuild all embeddings from scratch later:
+```bash
+python -m src.rag.chunk_embed --rebuild
+```
+
+### 6. Start Ollama (local LLM)
+Make sure [Ollama](https://ollama.com) is running and pull the default model:
+```bash
+ollama pull llama3.2
+```
+
+### 7. Start the FastAPI backend
+```bash
+uvicorn src.api.main:app --reload
+```
+Interactive API docs are available at `http://localhost:8000/docs`.
+
+### 8. Start the React chat frontend
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:5173` in your browser to use **Ask My Inbox**.
+
+### 9. Run retrieval evaluation & unit tests
+```bash
+pytest -v
+python -m src.rag.evaluate
+```
+Evaluation metrics (**Hit@5** and **MRR**) are printed to the console and saved to `eval/results.md`.
+
+---
+
+## Warehouse Sample Output (4,886 Deduplicated Emails)
 
 | category      | emails | unread |
 |---------------|-------:|-------:|
@@ -84,98 +122,52 @@ Category breakdown after running the pipeline (4,886 rows post-dedup):
 | other         |    264 |    145 |
 | personal      |     90 |     29 |
 
-Top senders (`marts.dim_sender`):
+---
 
-| sender                  | total emails |
-|--------------------------|-------------:|
-| NPTEL course platform    |        1,045 |
-| Placement portal alerts  |          669 |
-| Retail promotions        |          547 |
-| Department notices       |          414 |
-| Career centre            |          316 |
-
-**Insight found in the data**: monthly email volume roughly tripled
-year-over-year during placement season (e.g. March: 12 → 218 → 379
-across three consecutive years) — a clear signal of escalating
-placement-prep activity as final year approaches.
-
-## Setup & running
-
-### 1. Install PostgreSQL
-- **Windows**: download from [postgresql.org/download/windows](https://www.postgresql.org/download/windows/), run the installer, set a superuser password, keep the default port `5432`.
-- **macOS**: `brew install postgresql@16 && brew services start postgresql@16`
-- **Linux**: `sudo apt-get install postgresql postgresql-contrib`
-
-### 2. Create the database
-Open **SQL Shell (psql)** (Windows) or a terminal `psql` session, then run:
-```sql
-CREATE USER etl_user WITH PASSWORD 'etl_pass';
-CREATE DATABASE email_warehouse OWNER etl_user;
-```
-
-### 3. Install Python dependencies
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Add your data
-Place your email export at `data/gmail_emails.xlsx` with columns:
-`Date, From, To, CC, BCC, Subject, Labels, Attachments, Body, Message ID`
-
-### 5. Run the pipeline
-```bash
-python flow.py
-```
-You should see log lines ending in `Pipeline complete. Row counts: {...}`.
-
-### 6. Query the results
-```sql
-\c email_warehouse
-SELECT category, COUNT(*) AS emails FROM marts.fct_emails GROUP BY category ORDER BY emails DESC;
-```
-More examples in `sql/03_sample_queries.sql`.
-
-Environment variables (all optional, sensible defaults included):
-`PG_HOST`, `PG_PORT`, `PG_DB`, `PG_USER`, `PG_PASSWORD`, `RAW_XLSX_PATH`.
-
-## Project structure
+## Project Structure
 
 ```
-email_pipeline/
-├── data/                          # source export (gitignored)
+email_data_engineering_pipeline/
+├── data/                           # source export (gitignored)
+├── eval/
+│   └── questions.jsonl             # 26 evaluation questions mapped to real email_ids
+├── frontend/                       # React + Vite chat UI
+│   └── src/
+│       ├── App.jsx
+│       ├── api.js
+│       ├── styles.css
+│       └── components/
 ├── sql/
-│   ├── 01_schema.sql              # raw / staging / marts DDL
-│   ├── 02_build_marts.sql         # staging -> star schema
-│   └── 03_sample_queries.sql      # example BI queries
+│   ├── 01_schema.sql               # raw / staging / marts DDL
+│   ├── 02_build_marts.sql          # staging -> star schema
+│   ├── 03_sample_queries.sql       # example BI queries
+│   └── 04_rag_schema.sql           # pgvector extension + rag.email_chunks
 ├── src/
-│   ├── config.py                  # DB connection config
+│   ├── config.py                   # warehouse DB config
 │   ├── extract/extract_emails.py
-│   ├── transform/clean.py         # parsing + classification logic
-│   └── load/load_postgres.py
-├── flow.py                        # Prefect orchestration
-├── requirements.txt
-└── .gitignore
+│   ├── transform/clean.py          # parsing + rule-based classification
+│   ├── load/load_postgres.py
+│   ├── rag/
+│   │   ├── settings.py             # RAG & LLM env configuration
+│   │   ├── chunk_embed.py          # chunking + sentence-transformers embedding
+│   │   ├── retrieve.py             # filtered pgvector cosine search
+│   │   ├── llm.py                  # ollama / anthropic provider switch
+│   │   ├── answer.py               # grounded prompt + source formatting
+│   │   └── evaluate.py             # Hit@5 and MRR evaluator
+│   └── api/main.py                 # FastAPI (/health, /stats, /search, /ask)
+├── tests/
+│   └── test_rag.py                 # chunking, filter, API, and prompt-injection tests
+├── docker-compose.yml              # pgvector/pgvector:pg16 service
+├── .env.example
+├── flow.py                         # Prefect flow (ETL + marts + embed + validate)
+└── requirements.txt
 ```
 
-## Engineering notes
+---
 
-Two real bugs surfaced and fixed during development — worth knowing
-if you extend this:
+## Honest Limitations & Next Steps
 
-1. A regex escape (`\uad` → needed zero-padding to `\u00ad`) that
-   crashed the transform step on certain zero-width characters.
-2. A silent data-loss bug: `row.message_id_raw or fallback` returned
-   `NaN` for every row because `NaN` is truthy in Python, collapsing
-   4,886 unique emails into 1 after deduplication. Caught by the
-   pipeline's row-count validation gate — a concrete example of why
-   validation steps matter in production pipelines, not just happy-path
-   testing.
-
-## Possible extensions
-
-- Swap `extract_from_excel` for a live Gmail API pull — nothing
-  downstream needs to change since `raw.emails` is the contract.
-- Add a `dbt` layer on top of `sql/02_build_marts.sql` for testing,
-  lineage, and docs generation.
-- Schedule the Prefect flow (`prefect deploy`) to run daily.
-- Add a Streamlit or Power BI dashboard on top of `marts.*`.
+- **Empty bodies in source export**: In the current 4,886-email dataset, 2,585 rows have empty `body_clean` (e.g., image-only or stripped emails) and are skipped by chunking; those emails can only be queried via SQL marts unless subject-only indexing is added.
+- **Vector-only retrieval**: Exact acronyms or codes (like `TCS`, `NPTEL`, or specific course IDs) rely on dense embeddings (`all-MiniLM-L6-v2`). Adding PostgreSQL `tsvector` hybrid search + Reciprocal Rank Fusion is a straightforward next step if `eval/results.md` shows keyword misses.
+- **No attachments**: PDF/DOCX email attachments are not parsed yet.
+- **Single-turn chat**: Each `/ask` call retrieves independently from the current question without multi-turn conversation re-writing.
