@@ -52,14 +52,14 @@ Orchestrated end-to-end as a **Prefect flow** (`flow.py`) with task-level retrie
 ## Setup & Running (Under 10 Steps)
 
 ### 1. Start PostgreSQL with `pgvector`
-If your local PostgreSQL does not have the `pgvector` extension installed, start the included Docker service (default port `5433` to avoid colliding with a local Postgres on `5432`):
+If your local PostgreSQL does not have the `pgvector` extension installed, start the included Docker service (default port `5434` to avoid colliding with existing Postgres services):
 ```bash
 docker compose up -d
 ```
 *(If using your own local PostgreSQL with `pgvector` on port `5432`, create user `etl_user` with password `etl_pass` and database `email_warehouse`.)*
 
 ### 2. Configure environment variables
-Copy `.env.example` to `.env` and adjust `PG_PORT` if using Docker (`5433`) or local Postgres (`5432`):
+Copy `.env.example` to `.env` and adjust `PG_PORT` if using Docker (`5434`) or local Postgres (`5432`):
 ```bash
 cp .env.example .env
 ```

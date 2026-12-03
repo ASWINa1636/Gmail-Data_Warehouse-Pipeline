@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: ${PG_USER:-etl_user}
       POSTGRES_PASSWORD: ${PG_PASSWORD:-etl_pass}
     ports:
-      - "${PG_PORT:-5433}:5432"
+      - "${PG_PORT:-5434}:5432"
     volumes:
       - pgvector_data:/var/lib/postgresql/data
     healthcheck:

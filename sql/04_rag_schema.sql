@@ -38,3 +38,6 @@ CREATE INDEX IF NOT EXISTS idx_email_chunks_sender_domain
 
 CREATE INDEX IF NOT EXISTS idx_email_chunks_email_id
     ON rag.email_chunks (email_id);
+
+CREATE INDEX IF NOT EXISTS idx_email_chunks_fts
+    ON rag.email_chunks USING gin (to_tsvector('english', chunk_text));

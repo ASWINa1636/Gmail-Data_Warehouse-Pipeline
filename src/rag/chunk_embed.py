@@ -210,13 +210,20 @@ def ensure_rag_schema(conn: psycopg.Connection, schema_path: str | None = None) 
     cfg = get_settings()
     path = Path(schema_path or cfg.rag_schema_sql_path)
     sql = path.read_text(encoding="utf-8")
-    with conn.cursor() as cur:
-        cur.execute(sql)
-    conn.commit()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+        conn.commit()
+    except psycopg.errors.FeatureNotSupported as exc:
+        conn.rollback()
+        raise RuntimeError(
+            f"pgvector extension is not installed on PostgreSQL at {cfg.pg_host}:{cfg.pg_port}. "
+            "Start the pgvector container (`docker compose up -d`) and set PG_PORT=5434 in .env."
+        ) from exc
 
 
-def embed_emails(rebuild: bool = False) -> dict[str, Any]:
-    """Chunk and embed staging emails incrementally (or rebuild all)."""
+def embed_emails(rebuild: bool = False, email_batch_size: int = 200) -> dict[str, Any]:
+    """Chunk and embed staging emails incrementally (or rebuild all) in committed batches."""
     cfg = get_settings()
     t0 = time.perf_counter()
 
@@ -253,14 +260,31 @@ def embed_emails(rebuild: bool = False) -> dict[str, Any]:
             cols = [desc.name for desc in cur.description]
             rows = [dict(zip(cols, r)) for r in cur.fetchall()]
 
-        emails_read = len(rows)
-        if emails_read == 0:
-            elapsed = round(time.perf_counter() - t0, 2)
-            logger.info("No new emails to embed (emails_read=0, chunks_written=0, elapsed=%.2fs)", elapsed)
-            return {"emails_read": 0, "chunks_written": 0, "elapsed_seconds": elapsed}
+    emails_read = len(rows)
+    if emails_read == 0:
+        elapsed = round(time.perf_counter() - t0, 2)
+        logger.info("No new emails to embed (emails_read=0, chunks_written=0, elapsed=%.2fs)", elapsed)
+        return {"emails_read": 0, "chunks_written": 0, "elapsed_seconds": elapsed}
 
+    insert_sql = """
+        INSERT INTO rag.email_chunks (
+            email_id, chunk_index, chunk_text, category, subcategory,
+            sender_name, sender_email, sender_domain, sent_at, subject, embedding
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+        ON CONFLICT (email_id, chunk_index) DO NOTHING;
+    """
+
+    # Pre-warm embedder before batching
+    get_embedder(cfg.embed_model)
+
+    chunks_written = 0
+    total_batches = (emails_read + email_batch_size - 1) // email_batch_size
+
+    for batch_idx, start in enumerate(range(0, emails_read, email_batch_size), start=1):
+        email_batch = rows[start : start + email_batch_size]
         pending_records: list[dict[str, Any]] = []
-        for row in rows:
+        for row in email_batch:
             chunks = build_email_chunks(row, chunk_size=cfg.chunk_size, overlap=cfg.chunk_overlap)
             for idx, chunk_text in enumerate(chunks):
                 pending_records.append({
@@ -276,44 +300,43 @@ def embed_emails(rebuild: bool = False) -> dict[str, Any]:
                     "subject": row["subject"],
                 })
 
+        if not pending_records:
+            continue
+
         texts = [rec["chunk_text"] for rec in pending_records]
-        logger.info("Encoding %d chunks from %d emails...", len(texts), emails_read)
         embeddings = encode_texts(texts, model_name=cfg.embed_model, batch_size=cfg.embed_batch_size)
 
-        insert_sql = """
-            INSERT INTO rag.email_chunks (
-                email_id, chunk_index, chunk_text, category, subcategory,
-                sender_name, sender_email, sender_domain, sent_at, subject, embedding
+        batch_params = [
+            (
+                rec["email_id"],
+                rec["chunk_index"],
+                rec["chunk_text"],
+                rec["category"],
+                rec["subcategory"],
+                rec["sender_name"],
+                rec["sender_email"],
+                rec["sender_domain"],
+                rec["sent_at"],
+                rec["subject"],
+                vector_to_pg_literal(vec),
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
-            ON CONFLICT (email_id, chunk_index) DO NOTHING;
-        """
+            for rec, vec in zip(pending_records, embeddings)
+        ]
 
-        chunks_written = 0
-        batch_size = 500
-        with conn.cursor() as cur:
-            for start in range(0, len(pending_records), batch_size):
-                batch_params = []
-                for rec, vec in zip(
-                    pending_records[start : start + batch_size],
-                    embeddings[start : start + batch_size],
-                ):
-                    batch_params.append((
-                        rec["email_id"],
-                        rec["chunk_index"],
-                        rec["chunk_text"],
-                        rec["category"],
-                        rec["subcategory"],
-                        rec["sender_name"],
-                        rec["sender_email"],
-                        rec["sender_domain"],
-                        rec["sent_at"],
-                        rec["subject"],
-                        vector_to_pg_literal(vec),
-                    ))
+        # Short-lived transaction per batch avoids idle TCP disconnects during CPU encoding
+        with get_connection() as conn:
+            with conn.cursor() as cur:
                 cur.executemany(insert_sql, batch_params)
-                chunks_written += cur.rowcount if cur.rowcount and cur.rowcount > 0 else len(batch_params)
-        conn.commit()
+            conn.commit()
+
+        chunks_written += len(batch_params)
+        logger.info(
+            "Batch %d/%d committed (%d chunks; total written=%d)",
+            batch_idx,
+            total_batches,
+            len(batch_params),
+            chunks_written,
+        )
 
     elapsed = round(time.perf_counter() - t0, 2)
     logger.info(
