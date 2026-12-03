@@ -20,11 +20,12 @@ export async function getStats() {
   return resp.json();
 }
 
-export async function ask({ query, top_k = 5, category, date_from, date_to }) {
+export async function ask({ query, top_k = 5, category, date_from, date_to, history }) {
   const body = { query, top_k };
   if (category && category !== "all") body.category = category;
   if (date_from) body.date_from = date_from;
   if (date_to) body.date_to = date_to;
+  if (history && history.length > 0) body.history = history;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 70000);

@@ -48,6 +48,11 @@ export default function App() {
     ]);
     setLoading(true);
 
+    const history = messages
+      .filter((m) => !m.pending && !m.isError && m.id !== 1)
+      .slice(-6)
+      .map((m) => ({ role: m.role, text: m.text.slice(0, 1000) }));
+
     try {
       const data = await ask({
         query,
@@ -55,6 +60,7 @@ export default function App() {
         category,
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
+        history,
       });
 
       setBackendDown(false);

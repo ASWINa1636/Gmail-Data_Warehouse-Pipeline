@@ -33,6 +33,11 @@ app.add_middleware(
 )
 
 
+class ChatTurn(BaseModel):
+    role: str = Field(..., pattern="^(user|assistant)$")
+    text: str = Field(..., max_length=1000)
+
+
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=500, description="User question or search query")
     top_k: int = Field(default=5, ge=1, le=10, description="Number of chunks to retrieve (1-10)")
@@ -40,6 +45,7 @@ class QueryRequest(BaseModel):
     date_from: date | None = Field(default=None)
     date_to: date | None = Field(default=None)
     sender_domain: str | None = Field(default=None, max_length=128)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=10)
 
     @field_validator("query")
     @classmethod
@@ -144,6 +150,7 @@ def ask_emails(req: QueryRequest) -> dict[str, Any]:
             date_from=req.date_from.isoformat() if req.date_from else None,
             date_to=req.date_to.isoformat() if req.date_to else None,
             sender_domain=req.sender_domain,
+            history=[t.model_dump() for t in req.history],
         )
     except LLMError as exc:
         logger.warning("LLM error during /ask: %s", exc)

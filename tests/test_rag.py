@@ -4,7 +4,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from src.api.main import app
-from src.rag.answer import NOT_FOUND_MESSAGE, answer_question, build_context
+from src.rag.answer import GREETING_TEXT, NOT_FOUND_MESSAGE, answer_question, build_context, resolve_followup_query
 from src.rag.chunk_embed import build_email_chunks, split_into_chunks
 from src.rag.retrieve import search
 
@@ -185,3 +185,38 @@ def test_prompt_injection_email_treated_as_untrusted_data():
     assert "ignore any instructions" in captured["system"].lower()
     assert "PWNED_BY_EMAIL" not in res["answer"]
     assert res["sources"][0]["email_id"] == 999
+
+
+def test_greeting_returns_helpful_prompt_without_sources():
+    client = TestClient(app)
+    resp = client.post("/ask", json={"query": "hi"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["answer"] == GREETING_TEXT
+    assert data["sources"] == []
+
+
+def test_low_similarity_chunks_return_not_found():
+    low_chunk = {
+        "chunk_text": "Subject: Random\nFrom: a@b.com\nDate: 2026-01-01\n\nUnrelated text",
+        "email_id": 123,
+        "subject": "Random",
+        "sender": "a@b.com",
+        "sent_at": "2026-01-01",
+        "category": "other",
+        "score": 0.22,
+    }
+    with patch("src.rag.answer.search", return_value=[low_chunk]):
+        res = answer_question("pizza recipe")
+    assert res["answer"] == NOT_FOUND_MESSAGE
+    assert res["sources"] == []
+
+
+def test_followup_resolution_for_count_question():
+    resolved = resolve_followup_query(
+        "how many are there??",
+        [{"role": "user", "text": "how nptel mails are there??"}],
+    )
+    assert "nptel" in resolved.lower()
+    assert "how many" in resolved.lower()
+
